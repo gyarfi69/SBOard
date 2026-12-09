@@ -1,0 +1,13 @@
+{
+    "name": "sboard/sboard",
+    "type": "project",
+    "require": {
+        "php": "^8.3",
+        "laravel/framework": "^13.0",
+        "ext-pdo": "*"
+    },
+    "autoload": {
+        "psr-4": {"App\\": "app/"}
+    },
+    "config": {"sort-packages": true}
+}

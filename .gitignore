@@ -1,0 +1,6 @@
+/.env
+/.local-sboard/
+/vendor/
+/bootstrap/cache/*.php
+/storage/framework/
+/storage/logs/
