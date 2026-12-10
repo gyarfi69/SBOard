@@ -3,7 +3,7 @@
 @section('content')
 <div class="page-heading">
     <h1>Párosítási szabályok</h1>
-    <a class="button" href="{{ route('help.article', 'parositasok') }}">A párosítás súgója</a>
+    <a class="button" data-help-article aria-haspopup="dialog" href="{{ route('help.article', 'parositasok') }}">A párosítás súgója</a>
 </div>
 @if($people->where('active', true)->count() >= 2)
     <details class="panel" @if($errors->any()) open @endif>

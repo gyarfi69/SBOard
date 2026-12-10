@@ -83,6 +83,7 @@ class ShiftTemplateCalendar
                 'doctor_minimum' => $template->doctor_minimum,
                 'nurse_minimum' => $template->nurse_minimum,
                 'required_skills' => $template->required_skills,
+                'required_positions' => $template->required_positions,
                 'night' => (bool) $template->night,
                 'supervisor_required' => (bool) $template->supervisor_required,
             ],
@@ -115,6 +116,7 @@ class ShiftTemplateCalendar
         $key = fn ($rule) => $rule['name'].'|'.$rule['level'];
         $actual = collect(Competencies::requirements($current->required_skills))->keyBy($key)->all();
         $requirements = collect(Competencies::requirements($expected['required_skills']))->keyBy($key)->all();
-        return $actual == $requirements;
+        return $actual == $requirements
+            && ShiftPositions::read($current->required_positions) == ShiftPositions::read($expected['required_positions']);
     }
 }

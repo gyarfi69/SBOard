@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Services\RosterRules;
 use App\Services\Competencies;
 use App\Services\ShiftTemplateCalendar;
+use App\Services\ShiftPositions;
 use Carbon\CarbonImmutable as Time;
 use App\Services\DepartmentContext;
 use Illuminate\Http\Request;
@@ -37,6 +38,8 @@ class ShiftTemplateController
             'doctor_minimum' => 'required|integer|between:0,100',
             'nurse_minimum' => 'required|integer|between:0,100',
             'required_skills' => 'nullable',
+            'positions' => 'sometimes|array',
+            'edit_positions' => 'sometimes|accepted',
             'night' => 'required|boolean',
             'supervisor_required' => 'required|boolean',
             'active' => 'required|boolean',
@@ -50,6 +53,9 @@ class ShiftTemplateController
         ] + array_intersect_key($data, array_flip([
             'label', 'area', 'start_time', 'end_time', 'doctor_minimum', 'nurse_minimum', 'night', 'supervisor_required', 'active',
         ]));
+        if (isset($data['edit_positions']) || isset($data['positions'])) {
+            $record['required_positions'] = ShiftPositions::encode($data['positions'] ?? []);
+        }
         if ($template === null) {
             $this->context->templates()->insert($record + ['department_id' => $this->context->id()]);
         } elseif (! $this->context->templates()->where('id', $template)->where('version', $data['version'])

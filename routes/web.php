@@ -1,10 +1,16 @@
 <?php
 
 use App\Http\Controllers\RosterController;
+use App\Http\Controllers\AccountController;
+use App\Http\Controllers\RosterMatrixController;
+use App\Http\Controllers\RosterImportController;
 use App\Http\Controllers\SupportController;
 use App\Http\Controllers\WorkTimeController;
 use App\Http\Controllers\AutomaticRosterController;
 use App\Http\Controllers\ShiftTemplateController;
+use App\Http\Controllers\ShiftRequestController;
+use App\Http\Controllers\LeadershipDashboardController;
+use App\Http\Controllers\RosterReleaseController;
 use App\Http\Controllers\DepartmentController;
 use App\Http\Controllers\PairingRuleController;
 use App\Http\Middleware\UseDepartment;
@@ -36,12 +42,33 @@ Route::middleware('auth')->group(function () {
         Route::get($legacy, [DepartmentController::class, 'legacy'])->defaults('workspace_route', $target);
     }
     Route::get('/admin/osztalyok', [DepartmentController::class, 'admin'])->name('departments.admin');
+    Route::get('/admin/felhasznalok', [DepartmentController::class, 'adminUsers'])->name('admin.users');
+    Route::get('/admin/szerepkorok', [DepartmentController::class, 'adminRoles'])->name('admin.roles');
+    Route::post('/admin/tagsagok', [DepartmentController::class, 'manageMembership'])->name('admin.memberships');
     Route::post('/admin/osztalyok', [DepartmentController::class, 'create'])->name('departments.create');
     Route::post('/admin/felhasznalok', [DepartmentController::class, 'createUser'])->name('departments.users.create');
+    Route::get('/admin/felhasznalok/{id}/edit', [DepartmentController::class, 'editUser'])->whereNumber('id')->name('admin.users.edit');
+    Route::put('/admin/felhasznalok/{id}', [DepartmentController::class, 'updateUser'])->whereNumber('id')->name('admin.users.update');
     Route::put('/admin/osztalyok/{id}/felhasznalok', [DepartmentController::class, 'userMembership'])->whereNumber('id')->name('departments.users');
     Route::put('/admin/osztalyok/{id}/munkatarsak', [DepartmentController::class, 'staffMembership'])->whereNumber('id')->name('departments.staff');
     Route::prefix('osztalyok/{department}')->middleware(UseDepartment::class)->group(function () {
     Route::get('/', [RosterController::class, 'index'])->name('roster');
+    Route::get('/vezetoi-attekintes', LeadershipDashboardController::class)->name('leadership');
+    Route::get('/havi-jovahagyas', [RosterReleaseController::class, 'review'])->name('roster.release');
+    Route::post('/havi-jovahagyas/piszkozat', [RosterReleaseController::class, 'prepare'])->name('roster.release.prepare');
+    Route::post('/havi-jovahagyas/jovahagyas', [RosterReleaseController::class, 'approve'])->name('roster.release.approve');
+    Route::post('/havi-jovahagyas/kozzetetel', [RosterReleaseController::class, 'publish'])->name('roster.release.publish');
+    Route::get('/kozzetett-beosztas', [RosterReleaseController::class, 'published'])->name('roster.published');
+    Route::get('/igenynaptar', [ShiftRequestController::class, 'index'])->name('shift-requests');
+    Route::post('/igenynaptar', [ShiftRequestController::class, 'save'])->name('shift-requests.save');
+    Route::delete('/igenynaptar/{entry}', [ShiftRequestController::class, 'withdraw'])->whereNumber('entry')->name('shift-requests.withdraw');
+    Route::get('/igenynaptar/attekintes', [ShiftRequestController::class, 'overview'])->name('shift-requests.overview');
+    Route::put('/igenynaptar/attekintes/{entry}', [ShiftRequestController::class, 'decide'])->whereNumber('entry')->name('shift-requests.decide');
+    Route::get('/roster/matrix', RosterMatrixController::class)->name('roster.matrix');
+    Route::get('/roster/import-transfer', [\App\Http\Controllers\RosterImportTransferController::class, 'review'])->name('roster.import.transfer');
+    Route::post('/roster/import-transfer/check', [\App\Http\Controllers\RosterImportTransferController::class, 'review'])->name('roster.import.transfer.check');
+    Route::post('/roster/import-transfer/commit', [\App\Http\Controllers\RosterImportTransferController::class, 'commit'])->name('roster.import.transfer.commit');
+    Route::match(['get', 'post'], '/roster/import-preview', RosterImportController::class)->name('roster.import');
     Route::get('/roster/suggestion', [AutomaticRosterController::class, 'preview'])->name('roster.suggestion');
     Route::post('/roster/suggestion', [AutomaticRosterController::class, 'apply'])->name('roster.suggestion.apply');
     Route::post('/shifts', [RosterController::class, 'shift'])->name('shifts.create');
@@ -55,6 +82,8 @@ Route::middleware('auth')->group(function () {
         ->whereNumber(['shift', 'person'])->name('shifts.assignment.lock');
     Route::put('/shifts/{shift}/date', [RosterController::class, 'move'])->whereNumber('shift')->name('shifts.move');
     Route::put('/shifts/{shift}/skills', [RosterController::class, 'shiftSkills'])->whereNumber('shift')->name('shifts.skills');
+    Route::put('/shifts/{shift}/assignments/{person}/presence', [WorkTimeController::class, 'presence'])
+        ->whereNumber(['shift', 'person'])->name('shifts.presence');
     Route::put('/shifts/{shift}/assignments/{person}/segments', [WorkTimeController::class, 'segments'])
         ->whereNumber(['shift', 'person'])->name('shifts.segments');
     Route::get('/work-time', [WorkTimeController::class, 'index'])->name('work-time');
@@ -62,6 +91,7 @@ Route::middleware('auth')->group(function () {
     Route::put('/work-time/periods/{period}', [WorkTimeController::class, 'period'])->whereNumber('period')->name('work-time.period.update');
     Route::get('/people', [RosterController::class, 'people'])->name('people');
     Route::post('/people', [RosterController::class, 'person'])->name('people.create');
+    Route::get('/people/{person}/edit', [RosterController::class, 'editPerson'])->whereNumber('person')->name('people.edit');
     Route::put('/people/{person}/skills', [RosterController::class, 'personSkills'])->whereNumber('person')->name('people.skills');
     Route::post('/absences', [RosterController::class, 'absence'])->name('absences.create');
     Route::get('/parositasok', [PairingRuleController::class, 'index'])->name('pairing');
@@ -73,6 +103,8 @@ Route::middleware('auth')->group(function () {
     Route::post('/assistant', [SupportController::class, 'ask'])->middleware('throttle:10,1')->name('assistant.ask');
     });
     Route::view('/account', 'account')->name('account');
+    Route::put('/account/profile', [AccountController::class, 'profile'])->name('account.profile');
+    Route::put('/account/password', [AccountController::class, 'password'])->name('account.password');
     Route::put('/account/theme', function (Request $request) {
         $request->user()->update($request->validate(['theme' => 'required|in:light,dark,system']));
         return back()->with('status', 'Megjelenés mentve.');

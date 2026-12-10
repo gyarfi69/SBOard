@@ -18,7 +18,39 @@ class RosterRules
         private PairingRules $pairings,
     ) {}
 
-    public function inspect(Time $start, Time $end, Collection $people): array
+    public const ABSENCE_SCOPES = [
+        'day' => 'Nappali műszakok (-n)',
+        'night' => 'Éjszakai műszakok (-é)',
+        'all' => 'A nap minden műszaka (jelöletlen monogram)',
+    ];
+
+    public static function blocksShift(object $absence, object $shift): bool
+    {
+        return match ($absence->shift_scope ?? null) {
+            'day', 'night', 'all' => $absence->starts_at <= $shift->starts_at
+                && $absence->ends_at > $shift->starts_at
+                && ($absence->shift_scope === 'all' || ($absence->shift_scope === 'night') === (bool) $shift->night),
+            default => $absence->starts_at < $shift->ends_at && $absence->ends_at > $shift->starts_at,
+        };
+    }
+
+    public static function blocksAssignment(object $absence, object $shift, array $intervals): bool
+    {
+        if (isset($absence->shift_scope)) {
+            return self::blocksShift($absence, $shift);
+        }
+        $from = Time::parse($absence->starts_at, 'UTC')->timestamp;
+        $until = Time::parse($absence->ends_at, 'UTC')->timestamp;
+        foreach ($intervals as $interval) {
+            if ($interval['start'] < $until && $interval['end'] > $from) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public function inspect(Time $start, Time $end, Collection $people, bool $dailyCoverage = false): array
     {
         $monthStart = $start->startOfMonth();
         $monthEnd = $end->subSecond()->startOfMonth()->addMonth();
@@ -37,6 +69,9 @@ class RosterRules
         $pairingBookings = $pairingRules ? $this->pairings->storedBookings($start->subDay(), $end->addDay()) : [];
         $issues = [];
         $coverageMissing = [];
+        $coverageMessages = [];
+        $positions = [];
+        $staffing = [];
 
         foreach ($visible as $shift) {
             $scheduled = ($byShift[$shift->id] ?? collect())->pluck('person_id')->all();
@@ -45,21 +80,27 @@ class RosterRules
                 $issues[$shift->id][] = 'Osztályszintű párosítási tiltásba ütköző kiosztás.';
             }
             $team = ($byShift[$shift->id] ?? collect())->map(fn ($row) => $people[$row->person_id]);
-            $available = $team->reject(function ($person) use ($absences, $shift, &$issues) {
+            $intervals = ($byShift[$shift->id] ?? collect())->mapWithKeys(fn ($row) => [
+                $row->person_id => $this->clock->intervals((object) ((array) $row + (array) $shift)),
+            ]);
+            $available = $team->reject(function ($person) use ($absences, $shift, $intervals, &$issues) {
                 $absent = ($absences[$person->id] ?? collect())->contains(
-                    fn ($absence) => $absence->starts_at < $shift->ends_at && $absence->ends_at > $shift->starts_at
+                    fn ($absence) => self::blocksAssignment($absence, $shift, $intervals[$person->id])
                 );
                 if ($absent) {
                     $issues[$shift->id][] = $person->name.' jóváhagyott távollétben van.';
                 }
                 return $absent;
             });
-            $intervals = ($byShift[$shift->id] ?? collect())->mapWithKeys(fn ($row) => [
-                $row->person_id => $this->clock->intervals((object) ((array) $row + (array) $shift)),
-            ]);
-            $gaps = $this->coverageGaps($shift, $available, $intervals->all());
+            $pinned = ($byShift[$shift->id] ?? collect())->whereNotNull('position_label')->pluck('position_label', 'person_id')->all();
+            $cuts = $dailyCoverage ? $this->midnightCuts($shift) : [];
+            $profile = $this->coverageProfile($shift, $available, $intervals->all(), $pinned, $cuts, $dailyCoverage);
+            if ($dailyCoverage) $staffing[$shift->id] = $profile['staffing'];
+            $gaps = $profile['gaps'];
+            $positions[$shift->id] = $profile['positions'];
             if ($gaps !== []) {
                 $coverageMissing[$shift->id] = true;
+                $coverageMessages[$shift->id] = array_keys($gaps);
                 $issues[$shift->id] = array_merge($issues[$shift->id] ?? [], array_keys($gaps));
             }
         }
@@ -68,7 +109,11 @@ class RosterRules
             $person = $people[$personId];
             $work = $rows->map(function ($row) use ($shifts) {
                 $shift = clone $shifts[$row->shift_id];
-                $intervals = collect($this->clock->intervals((object) ((array) $row + (array) $shift)))->where('code', '!=', 'standby');
+                $assignment = (object) ((array) $row + (array) $shift);
+                [$from, $until] = $this->clock->window($assignment);
+                $shift->starts_at = $from->toDateTimeString();
+                $shift->ends_at = $until->toDateTimeString();
+                $intervals = collect($this->clock->intervals($assignment))->where('code', '!=', 'standby');
                 $shift->work_start = $intervals->min('start');
                 $shift->work_end = $intervals->max('end');
                 return $shift;
@@ -91,7 +136,18 @@ class RosterRules
             }
         }
 
-        return [$visible, $byShift, array_map(fn ($items) => array_unique($items), $issues), $coverageMissing];
+        return [$visible, $byShift, array_map(fn ($items) => array_unique($items), $issues), $coverageMissing, $positions, $staffing, $coverageMessages];
+    }
+
+    private function midnightCuts(object $shift): array
+    {
+        $start = Time::parse($shift->starts_at, 'UTC')->tz(self::ZONE);
+        $end = Time::parse($shift->ends_at, 'UTC')->tz(self::ZONE);
+        $cuts = [];
+        for ($midnight = $start->startOfDay()->addDay(); $midnight < $end; $midnight = $midnight->addDay()) {
+            $cuts[] = $midnight->timestamp;
+        }
+        return $cuts;
     }
 
     public function conflict(object $first, object $second): ?string
@@ -115,21 +171,29 @@ class RosterRules
         return $this->coverageProfile($shift, $available, $intervals)['gaps'];
     }
 
-    public function coverageProfile(object $shift, Collection $available, array $intervals): array
+    public function coverageProfile(object $shift, Collection $available, array $intervals, array $pinned = [], array $extraCuts = [], bool $recordStaffing = false): array
     {
         $cuts = [Time::parse($shift->starts_at, 'UTC')->timestamp, Time::parse($shift->ends_at, 'UTC')->timestamp];
         foreach ($intervals as $personIntervals) {
+            if ($personIntervals === []) {
+                continue;
+            }
+            $cuts[] = $personIntervals[0]['start'];
+            $cuts[] = $personIntervals[array_key_last($personIntervals)]['end'];
             foreach ($personIntervals as $interval) {
                 if ($interval['code'] === 'standby') {
                     array_push($cuts, $interval['start'], $interval['end']);
                 }
             }
         }
-        $cuts = array_values(array_unique($cuts));
+        $cuts = array_values(array_unique(array_merge($cuts, $extraCuts)));
         sort($cuts);
         $gaps = [];
         $balance = 0;
         $requirements = Competencies::requirements($shift->required_skills);
+        $positionRequirements = ShiftPositions::read($shift->required_positions ?? null);
+        $positions = [];
+        $staffing = [];
         $levels = $available->map(fn ($person) => Competencies::levels($person->skills));
         for ($i = 0; $i + 1 < count($cuts); $i++) {
             $time = $cuts[$i];
@@ -162,6 +226,31 @@ class RosterRules
                     $balance += array_sum(array_slice($distances, 0, $count)) * $duration;
                 }
             }
+            if ($positionRequirements !== []) {
+                $matches = ShiftPositions::match($positionRequirements, $onsite, $levels, $pinned);
+                foreach ($matches as $index => $match) {
+                    $missing = $match['needed'] - count($match['people']);
+                    if ($missing > 0) {
+                        $messages['Betöltetlen műszakhely: '.$match['label'].' ('.$missing.' fő).'] = $missing;
+                    }
+                    $matches[$index]['qualification'] = $positionRequirements[$index]['qualification'];
+                }
+                $positions[] = [
+                    'time' => count($cuts) === 2 ? null : Time::createFromTimestamp($time, self::ZONE)->format('m.d. H:i').'–'
+                        .Time::createFromTimestamp($cuts[$i + 1], self::ZONE)->format('m.d. H:i'),
+                    'matches' => $matches,
+                ];
+            }
+            if ($recordStaffing) {
+                $medical = max(0, $shift->doctor_minimum - $onsite->whereIn('role', DepartmentContext::ROSTER_GROUPS['medical'])->count());
+                $nursing = max(0, $shift->nurse_minimum - $onsite->where('role', 'nurse')->count());
+                $staffing[] = [
+                    'day' => Time::createFromTimestamp($time, self::ZONE)->toDateString(),
+                    'medical' => ['required' => $shift->doctor_minimum * $duration, 'missing' => $medical * $duration],
+                    'nursing' => ['required' => $shift->nurse_minimum * $duration, 'missing' => $nursing * $duration],
+                    'professional' => count($messages) > (int) ($medical > 0) + (int) ($nursing > 0),
+                ];
+            }
             foreach ($messages as $message => $missing) {
                 $label = count($cuts) === 2 ? $message
                     : Time::createFromTimestamp($time, self::ZONE)->format('m.d. H:i').'–'
@@ -169,7 +258,7 @@ class RosterRules
                 $gaps[$label] = $missing * $duration;
             }
         }
-        return ['gaps' => $gaps, 'balance' => $balance];
+        return ['gaps' => $gaps, 'balance' => $balance, 'positions' => $positions, 'staffing' => $staffing];
     }
 
     private function coverage(object $shift, Collection $available): array

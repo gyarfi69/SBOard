@@ -14,11 +14,14 @@ class AutomaticRoster
         private DepartmentContext $context,
         private DepartmentAvailability $availability,
         private PairingRules $pairings,
+        private ShiftRequests $shiftRequests,
     ) {}
 
-    public function propose(Time $start, Time $end, bool $replan = false): array
+    public function propose(Time $start, Time $end, bool $replan = false, ?string $group = null, ?Collection $requestRows = null, array $trial = []): array
     {
         $people = $this->context->people()->orderBy('id')->get()->keyBy('id');
+        $people = $people->union(collect($trial['people'] ?? [])->keyBy('id'));
+        $eligiblePeople = $group === null ? $people : $people->whereIn('role', DepartmentContext::ROSTER_GROUPS[$group]);
         $shifts = $this->context->shifts()->where('starts_at', '<', $end->addDays(2)->utc())
             ->where('ends_at', '>', $start->subDay()->utc())
             ->orderBy('starts_at')->orderBy('id')->get()->keyBy('id');
@@ -38,19 +41,42 @@ class AutomaticRoster
         for ($month = $start->startOfMonth(); $month <= $end; $month = $month->addMonth()) {
             $monthly[$month->format('Y-m')] = $this->clock->summarize($month, $month->addMonth());
         }
+        foreach ($trial['shifts'] ?? [] as $id => $shift) {
+            $shifts->put($id, $shift);
+        }
+        $shifts = $shifts->sortBy('starts_at');
+        foreach ($trial['absences'] ?? [] as $person => $rows) {
+            $absences->put($person, ($absences[$person] ?? collect())->concat($rows));
+        }
+        foreach ($trial['assignments'] ?? [] as $row) {
+            $assignments->put($row->shift_id, ($assignments[$row->shift_id] ?? collect())->push($row));
+            $shift = $shifts[$row->shift_id];
+            $booking = $this->booking($shift, $this->clock->intervals((object) ((array) $row + (array) $shift)));
+            foreach ($this->splitMonths($booking) as $month => $minutes) {
+                $monthly[$month][$row->person_id]['work'] = ($monthly[$month][$row->person_id]['work'] ?? 0) + $minutes;
+            }
+            foreach ($frames[$row->person_id] ?? [] as $frame) {
+                $from = Time::parse($frame->starts_on, RosterRules::ZONE);
+                $to = Time::parse($frame->ends_on, RosterRules::ZONE)->addDay();
+                $frameTotals[$frame->id] += $this->minutesIn($booking, $from, $to);
+            }
+        }
         $bookings = $this->availability->bookings($start->subDay(), $end->addDays(2));
         $intervals = [];
         $locked = [];
         $original = $assignments;
         if ($replan) {
-            $assignments = $assignments->map(function ($rows, $id) use ($shifts, $start, $end, $frames, &$locked, &$monthly, &$frameTotals) {
+            $assignments = $assignments->map(function ($rows, $id) use ($shifts, $start, $end, $frames, $eligiblePeople, &$locked, &$monthly, &$frameTotals) {
                 $shift = $shifts[$id];
                 if (! $this->startsWithin($shift, $start, $end)) {
                     return $rows;
                 }
-                return $rows->filter(function ($row) use ($shift, $frames, &$locked, &$monthly, &$frameTotals) {
-                    if ($row->is_locked || $row->time_segments !== null) {
+                return $rows->filter(function ($row) use ($shift, $frames, $eligiblePeople, &$locked, &$monthly, &$frameTotals) {
+                    if (WorkTime::isFixed($row)) {
                         $locked[$row->shift_id][] = $row->person_id;
+                        return true;
+                    }
+                    if (! $eligiblePeople->has($row->person_id)) {
                         return true;
                     }
                     $booking = $this->booking($shift, $this->clock->intervals((object) ((array) $row + (array) $shift)));
@@ -76,14 +102,17 @@ class AutomaticRoster
         }
 
         $targets = $shifts->filter(fn ($shift) => $this->startsWithin($shift, $start, $end));
+        $requestEffects = $replan ? $this->shiftRequests->forTargets($targets,
+            $requestRows ?? $this->shiftRequests->planningRows($start, $end, $group)) : [];
         $pairingRules = $this->pairings->active($start->subDay(), $end->addDay());
         $orders = [$targets];
         if ($replan) {
             $orders[] = $targets->reverse();
-            $orders[] = $targets->sortBy(function ($shift) use ($people, $absences, $bookings) {
+            $orders[] = $targets->sortBy(function ($shift) use ($people, $absences, $bookings, $requestEffects) {
                 $booking = $this->booking($shift, $this->clock->intervals((object) ((array) $shift + ['time_segments' => null])));
-                $eligible = $people->reject(function ($person) use ($shift, $absences, $bookings, $booking) {
-                    if (! $person->active || $this->isAbsent($person->id, $shift, $absences)) {
+                $eligible = $people->reject(function ($person) use ($shift, $absences, $bookings, $booking, $requestEffects) {
+                    if (! $person->active || ($requestEffects[$shift->id][$person->id]['blocked'] ?? false)
+                        || $this->isAbsent($person->id, $shift, $absences)) {
                         return true;
                     }
                     foreach ($bookings[$person->id] ?? [] as $other) {
@@ -112,7 +141,7 @@ class AutomaticRoster
         }
         $best = null;
         foreach ($orders as $order) {
-            $result = $this->build($order, $people, $assignments, $original, $locked, $absences, $frames, $bookings, $intervals, $monthly, $frameTotals, $pairingRules, $replan);
+            $result = $this->build($order, $people, $eligiblePeople, $assignments, $original, $locked, $absences, $frames, $bookings, $intervals, $monthly, $frameTotals, $pairingRules, $requestEffects, $replan);
             if ($best === null || $result['score'] < $best['score']) {
                 $best = $result;
             }
@@ -123,6 +152,7 @@ class AutomaticRoster
     private function build(
         Collection $targets,
         Collection $people,
+        Collection $eligiblePeople,
         Collection $assignments,
         Collection $original,
         array $locked,
@@ -133,6 +163,7 @@ class AutomaticRoster
         array $monthly,
         array $frameTotals,
         array $pairingRules,
+        array $requestEffects,
         bool $replan,
     ): array {
         $draft = [];
@@ -140,19 +171,23 @@ class AutomaticRoster
         $changes = 0;
         $balance = 0;
         $preferredPairs = 0;
+        $requestScore = 0;
         foreach ($targets as $id => $shift) {
             $existing = ($assignments[$id] ?? collect())->pluck('person_id');
             $previous = ($original[$id] ?? collect())->pluck('person_id')->all();
-            $available = $people->reject(fn ($person) => $this->isAbsent($person->id, $shift, $absences));
-            $team = $available->only($existing->all());
+            $effects = $requestEffects[$id] ?? [];
+            $available = $people->reject(fn ($person) => ($effects[$person->id]['blocked'] ?? false)
+                || $this->isAbsent($person->id, $shift, $absences));
             $times = $intervals[$id] ?? [];
+            $team = $people->only($existing->all())->reject(fn ($person) => ($effects[$person->id]['blocked'] ?? false)
+                || ($absences[$person->id] ?? collect())->contains(fn ($absence) => RosterRules::blocksAssignment($absence, $shift, $times[$person->id])));
             $warnings = [];
             foreach ($locked[$id] ?? [] as $personId) {
                 if ($pairingRules && $this->pairings->blocked($personId, $shift, $existing->all(), $bookings, $pairingRules)) {
                     $warnings[] = 'A rögzített kiosztás párosítási tiltásba ütközik. A rögzítés megmaradt.';
                 }
-                if (! $available->has($personId)) {
-                    $warnings[] = $people[$personId]->name.' – rögzített kiosztás jóváhagyott távollétben.';
+                if (! $team->has($personId)) {
+                    $warnings[] = $people[$personId]->name.' – a rögzített kiosztás jóváhagyott elérhetetlenséggel vagy távolléttel ütközik. A rögzítés megmaradt.';
                     continue;
                 }
                 $fixed = $this->booking($shift, $times[$personId]);
@@ -163,7 +198,8 @@ class AutomaticRoster
                     $warnings[] = $people[$personId]->name.' – rögzített kiosztás: '.(($other->external ?? false) ? 'másik osztály miatti ütközés' : $conflict).'.';
                 }
             }
-            $profile = $this->rules->coverageProfile($shift, $team, $times);
+            $pinned = ($assignments[$id] ?? collect())->whereNotNull('position_label')->pluck('position_label', 'person_id')->all();
+            $profile = $this->rules->coverageProfile($shift, $team, $times, $pinned);
             $gaps = $profile['gaps'];
             if (! $replan && $gaps === []) {
                 continue;
@@ -172,7 +208,7 @@ class AutomaticRoster
             $booking = $this->booking($shift, $newTimes);
             $added = [];
             $byMonth = $this->splitMonths($booking);
-            $candidates = $available->except($existing->all())->filter(function ($person) use ($bookings, $booking, $monthly, $byMonth) {
+            $candidates = $available->intersectByKeys($eligiblePeople)->except($existing->all())->filter(function ($person) use ($bookings, $booking, $monthly, $byMonth) {
                 if (! $person->active) {
                     return false;
                 }
@@ -195,7 +231,7 @@ class AutomaticRoster
                 foreach ($candidates as $person) {
                     $candidateTimes = $times + [$person->id => $newTimes];
                     $candidateTeam = $team->union([$person->id => $person]);
-                    $candidateProfile = $this->rules->coverageProfile($shift, $candidateTeam, $candidateTimes);
+                    $candidateProfile = $this->rules->coverageProfile($shift, $candidateTeam, $candidateTimes, $pinned);
                     $candidateGaps = $candidateProfile['gaps'];
                     if ($person->role === 'resident' && collect(array_keys($candidateGaps))->contains(
                         fn ($message) => str_contains($message, 'kijelölt felügyelő')
@@ -226,7 +262,7 @@ class AutomaticRoster
                         $load += $worked;
                     }
                     $preference = $pairingRules ? $this->pairings->preferredWith($person->id, $shift, $team, $pairingRules) : 0;
-                    $score = [$gain, -$candidateProfile['balance'], $targetGain, $monthlyGain, $preference,
+                    $score = [$gain, -$candidateProfile['balance'], $effects[$person->id]['priority'] ?? 0, $targetGain, $monthlyGain, $preference,
                         (int) in_array($person->id, $previous, true), -$load, -$person->id];
                     if ($best === null || $score > $best['score']) {
                         $best = ['id' => $person->id, 'score' => $score, 'profile' => $candidateProfile,
@@ -253,6 +289,9 @@ class AutomaticRoster
                 }
             }
             $final = array_merge($existing->all(), $added);
+            foreach ($final as $personId) {
+                $requestScore += $effects[$personId]['priority'] ?? 0;
+            }
             if ($blocked && $gaps !== []) {
                 $warnings[] = 'A hiányhoz alkalmas jelöltet párosítási tiltás is kizárt.';
             }
@@ -266,14 +305,15 @@ class AutomaticRoster
             $gaps = array_keys($gaps);
             sort($gaps);
             $draft[$id] = ['shift' => $shift, 'add' => $added, 'remove' => $removed, 'locked' => $locked[$id] ?? [],
-                'before' => $previous, 'after' => $final, 'gaps' => $gaps, 'warnings' => array_values(array_unique($warnings))];
+                'before' => $previous, 'after' => $final, 'positions' => $profile['positions'], 'gaps' => $gaps,
+                'warnings' => array_values(array_unique($warnings)), 'request_effects' => $effects];
         }
         $frameDeficit = 0;
         foreach ($frames->flatten(1) as $frame) {
             $deficit = abs($frame->target_minutes - $frameTotals[$frame->id]);
             $frameDeficit += $deficit;
         }
-        return ['draft' => $draft, 'score' => [$missing, $balance, $frameDeficit, -$preferredPairs, $changes]];
+        return ['draft' => $draft, 'score' => [$missing, $balance, -$requestScore, $frameDeficit, -$preferredPairs, $changes]];
     }
 
     private function startsWithin(object $shift, Time $start, Time $end): bool
@@ -284,7 +324,7 @@ class AutomaticRoster
     private function isAbsent(int $person, object $shift, Collection $absences): bool
     {
         return ($absences[$person] ?? collect())->contains(
-            fn ($absence) => $absence->starts_at < $shift->ends_at && $absence->ends_at > $shift->starts_at
+            fn ($absence) => RosterRules::blocksShift($absence, $shift)
         );
     }
 
@@ -306,13 +346,18 @@ class AutomaticRoster
     private function booking(object $shift, array $times): object
     {
         $work = collect($times)->where('code', '!=', 'standby');
-        return (object) ((array) $shift + ['work_start' => $work->min('start'), 'work_end' => $work->max('end')]);
+        return (object) array_replace((array) $shift, [
+            'starts_at' => Time::createFromTimestamp($times[0]['start'], 'UTC')->toDateTimeString(),
+            'ends_at' => Time::createFromTimestamp($times[array_key_last($times)]['end'], 'UTC')->toDateTimeString(),
+            'work_start' => $work->min('start'), 'work_end' => $work->max('end'),
+        ]);
     }
 
-    public function fingerprint(array $plan): string
+    public function fingerprint(array $plan, ?string $group = null): string
     {
-        return hash('sha256', json_encode(array_map(fn ($item) => [
-            $item['shift']->id, $item['shift']->version, $item['add'], $item['remove'], $item['locked'], $item['gaps'], $item['warnings'],
-        ], $plan), JSON_THROW_ON_ERROR));
+        return hash('sha256', json_encode([$group, array_map(fn ($item) => [
+            $item['shift']->id, $item['shift']->version, $item['add'], $item['remove'], $item['locked'], $item['positions'], $item['gaps'],
+            $item['warnings'], $item['request_effects'],
+        ], $plan)], JSON_THROW_ON_ERROR));
     }
 }

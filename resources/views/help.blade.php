@@ -8,7 +8,7 @@
 </form>
 <div class="help-grid">
     @forelse($articles as $slug => $article)
-        <article class="panel"><h2><a href="{{ route('help.article', $slug) }}">{{ $article['title'] }}</a></h2><p>{{ explode("\n\n", $article['body'])[0] }}</p></article>
+        <article class="panel"><h2><a data-help-article aria-haspopup="dialog" href="{{ route('help.article', $slug) }}">{{ $article['title'] }}</a></h2><p>{{ explode("\n\n", $article['body'])[0] }}</p></article>
     @empty<p>Nincs találat. Próbálj rövidebb keresőkifejezést.</p>@endforelse
 </div>
 @endsection

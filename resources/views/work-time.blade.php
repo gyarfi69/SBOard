@@ -7,7 +7,7 @@
 @endphp
 <div class="page-heading">
     <h1>Munkaidő</h1>
-    <a class="button" href="{{ route('help.article', 'munkaidokeret') }}">Munkaidő-súgó</a>
+    <a class="button" data-help-article aria-haspopup="dialog" href="{{ route('help.article', 'munkaidokeret') }}">Munkaidő-súgó</a>
 </div>
 <form class="toolbar" method="get" action="{{ route('work-time') }}">
     <label>Hónap kiválasztása <input name="date" type="date" value="{{ $date->toDateString() }}"></label>

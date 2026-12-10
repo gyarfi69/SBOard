@@ -4,6 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Services\RosterRules;
 use App\Services\WorkTime;
+use App\Services\Competencies;
+use App\Services\DepartmentAvailability;
+use App\Services\ShiftPositions;
 use Carbon\CarbonImmutable as Time;
 use App\Services\DepartmentContext;
 use Illuminate\Http\Request;
@@ -80,8 +83,87 @@ class WorkTimeController
             ->with('status', 'Munkaidőkeret mentve.');
     }
 
-    public function segments(Request $request, int $shift, int $person)
+    public function presence(Request $request, int $shift, int $person, WorkTime $clock, DepartmentAvailability $availability)
     {
+        $data = $request->validate([
+            'version' => 'required|integer|min:0',
+            'presence_from' => 'required|date_format:Y-m-d\TH:i',
+            'presence_until' => 'required|date_format:Y-m-d\TH:i',
+            'position_label' => 'nullable|string|max:80',
+        ]);
+        DB::transaction(function () use ($shift, $person, $data, $clock, $availability) {
+            $availability->lockAssignments();
+            $profile = $this->context->people()->lockForUpdate()->find($person) ?? abort(404);
+            abort_unless($this->context->canAssign($profile->role), 403);
+            $record = $this->context->shifts()->lockForUpdate()->find($shift) ?? abort(404);
+            $assignment = DB::table('assignments')->where('shift_id', $shift)->where('person_id', $person);
+            $current = $assignment->first();
+            if ($current === null || (int) $record->version !== (int) $data['version']) {
+                throw ValidationException::withMessages(['presence_from' => 'A kiosztás időközben változott. Ellenőrizd a friss adatokat.']);
+            }
+
+            $shiftStart = Time::parse($record->starts_at, 'UTC');
+            $shiftEnd = Time::parse($record->ends_at, 'UTC');
+            $from = $this->presenceTime($data['presence_from']);
+            $until = $this->presenceTime($data['presence_until']);
+            if ($from < $shiftStart || $until > $shiftEnd || $from >= $until) {
+                throw ValidationException::withMessages(['presence_until' => 'A jelenlét kezdete és vége legyen a műszakon belül, időrendben.']);
+            }
+            $position = $data['position_label'] ?? null;
+            if ($position !== null) {
+                $requirements = collect(ShiftPositions::read($record->required_positions))->keyBy('label');
+                if (! $requirements->has($position) || ! ShiftPositions::eligible($requirements[$position], $profile, Competencies::levels($profile->skills))) {
+                    throw ValidationException::withMessages(['position_label' => 'A munkatárs nem felel meg a kiválasztott hely követelményeinek.']);
+                }
+            }
+
+            $bounds = (object) ['starts_at' => $from->utc()->toDateTimeString(), 'ends_at' => $until->utc()->toDateTimeString()];
+            if ($availability->overlaps($bounds, [$person])) {
+                throw ValidationException::withMessages(['presence_from' => 'A munkatárs a megadott időben másik osztályon foglalt.']);
+            }
+
+            [$oldFrom, $oldUntil] = $clock->window((object) ((array) $current + (array) $record));
+            $duration = intdiv($until->timestamp - $from->timestamp, 60);
+            $oldDuration = intdiv($oldUntil->timestamp - $oldFrom->timestamp, 60);
+            $segments = $current->time_segments;
+            if ($segments !== null && $duration !== $oldDuration) {
+                $rows = $clock->segments($current, $oldDuration);
+                if (count($rows) !== 1) {
+                    throw ValidationException::withMessages(['presence_until' => 'A jelenlét hosszának módosítása előtt állíts be egy jogcímszakaszt a kiosztásnál.']);
+                }
+                $rows[0]['minutes'] = $duration;
+                $segments = json_encode($rows, JSON_THROW_ON_ERROR);
+            }
+
+            $fullShift = $from->equalTo($shiftStart) && $until->equalTo($shiftEnd);
+            $assignment->update([
+                'presence_from' => $fullShift ? null : intdiv($from->timestamp - $shiftStart->timestamp, 60),
+                'presence_until' => $fullShift ? null : intdiv($until->timestamp - $shiftStart->timestamp, 60),
+                'position_label' => $position,
+                'time_segments' => $segments,
+            ]);
+            $this->context->shifts()->where('id', $shift)->increment('version');
+        });
+
+        return back()->with('active_shift', $shift)->with('status', 'Műszakhely és jelenlét mentve.');
+    }
+
+    private function presenceTime(string $input): Time
+    {
+        $time = Time::parse($input, RosterRules::ZONE);
+        $format = 'Y-m-d\TH:i';
+        if ($time->format($format) !== $input || $time->addRealHour()->format($format) === $input
+            || $time->subRealHour()->format($format) === $input) {
+            throw ValidationException::withMessages(['presence_from' => 'Óraátállítás miatt az időpont nem egyértelmű. Válassz másik időpontot.']);
+        }
+
+        return $time;
+    }
+
+    public function segments(Request $request, int $shift, int $person, WorkTime $clock)
+    {
+        $profile = $this->context->people()->find($person) ?? abort(404);
+        abort_unless($this->context->canAssign($profile->role), 403);
         $segments = $request->validate([
             'version' => 'required|integer|min:0',
             'segments' => 'required|array|min:1|max:24',
@@ -90,13 +172,15 @@ class WorkTimeController
             'segments.*.minutes' => 'required|integer|between:1,1440',
         ]);
 
-        DB::transaction(function () use ($shift, $person, $segments) {
+        DB::transaction(function () use ($shift, $person, $segments, $clock) {
             $record = $this->context->shifts()->lockForUpdate()->find($shift) ?? abort(404);
             $assignment = DB::table('assignments')->where('shift_id', $shift)->where('person_id', $person);
-            if ((int) $record->version !== (int) $segments['version'] || ! $assignment->exists()) {
+            $current = $assignment->first();
+            if ((int) $record->version !== (int) $segments['version'] || $current === null) {
                 throw ValidationException::withMessages(['segments' => 'A kiosztás időközben változott. Ellenőrizd a friss adatokat.']);
             }
-            $duration = intdiv(Time::parse($record->ends_at, 'UTC')->timestamp - Time::parse($record->starts_at, 'UTC')->timestamp, 60);
+            [$from, $until] = $clock->window((object) ((array) $current + (array) $record));
+            $duration = intdiv($until->timestamp - $from->timestamp, 60);
             $rows = array_map(fn ($segment) => ['code' => $segment['code'], 'minutes' => (int) $segment['minutes']],
                 array_values($segments['segments']));
             if (array_sum(array_column($rows, 'minutes')) !== $duration) {

@@ -21,10 +21,16 @@ class SupportController
         return view('help', compact('articles', 'query'));
     }
 
-    public function article(string $slug)
+    public function article(Request $request, string $slug)
     {
         $article = $this->articles()[$slug] ?? abort(404);
-        return view('article', compact('article'));
+        if ($request->wantsJson()) {
+            return response()->json([
+                'title' => $article['title'],
+                'paragraphs' => explode("\n\n", $article['body']),
+            ])->header('Vary', 'Accept');
+        }
+        return response()->view('article', compact('article'))->header('Vary', 'Accept');
     }
 
     public function assistant()

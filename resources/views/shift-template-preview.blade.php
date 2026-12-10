@@ -18,7 +18,7 @@
     <p class="notice">{{ $counts['new'] ?? 0 }} új · {{ $counts['existing'] ?? 0 }} meglévő · {{ ($counts['different'] ?? 0) + ($counts['duplicate'] ?? 0) + ($counts['clock'] ?? 0) }} ellenőrizendő</p>
     <div class="panel table-scroll" tabindex="0" role="region" aria-label="Havi műszakigény táblázat">
         <table>
-            <thead><tr><th scope="col">Nap és idő</th><th scope="col">Műszak</th><th scope="col">Minimális létszám</th><th scope="col">Kompetenciák</th><th scope="col">Állapot</th></tr></thead>
+            <thead><tr><th scope="col">Nap és idő</th><th scope="col">Műszak</th><th scope="col">Minimális létszám</th><th scope="col">Kompetenciák és műszakhelyek</th><th scope="col">Állapot</th></tr></thead>
             <tbody>
             @foreach($rows as $row)
                 @php $shift = $row['shift']; [$label, $color] = $status[$row['state']]; @endphp
@@ -28,9 +28,14 @@
                     <td>{{ $shift['doctor_minimum'] }} orvos · {{ $shift['nurse_minimum'] }} szakdolgozó
                         @if($shift['supervisor_required'])<div>Kijelölt felügyelő szükséges</div>@endif
                     </td>
-                    <td>@forelse(\App\Services\Competencies::requirements($shift['required_skills']) as $rule)
+                    <td>@foreach(\App\Services\Competencies::requirements($shift['required_skills']) as $rule)
                         <div>{{ $rule['name'] }}@if($rule['graded']) · legalább {{ $rule['level'] }}/10 · {{ $rule['count'] }} fő @endif</div>
-                    @empty – @endforelse</td>
+                    @endforeach
+                    @foreach(\App\Services\ShiftPositions::read($shift['required_positions']) as $position)
+                        <div>{{ $position['label'] }} · {{ $position['count'] }} fő</div>
+                    @endforeach
+                    @if(\App\Services\Competencies::requirements($shift['required_skills']) === [] && \App\Services\ShiftPositions::read($shift['required_positions']) === []) – @endif
+                    </td>
                     <td><span class="{{ $color }}">{{ $label }}</span></td>
                 </tr>
             @endforeach

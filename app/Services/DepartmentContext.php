@@ -16,6 +16,26 @@ class DepartmentContext
         return in_array($this->role, ['planner', 'manager'], true);
     }
 
+    public const ROSTER_GROUPS = [
+        'medical' => ['doctor', 'resident'],
+        'nursing' => ['nurse'],
+    ];
+
+    public function rosterGroup(): ?string
+    {
+        return match ($this->role) {
+            'medical_lead' => 'medical',
+            'nursing_lead' => 'nursing',
+            default => null,
+        };
+    }
+
+    public function canAssign(string $role): bool
+    {
+        $group = $this->rosterGroup();
+        return $this->canPlan() || ($group !== null && in_array($role, self::ROSTER_GROUPS[$group], true));
+    }
+
     public function canManagePairing(): bool
     {
         return $this->role === 'manager';

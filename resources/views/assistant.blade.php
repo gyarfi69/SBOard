@@ -16,7 +16,7 @@
             @if($answer)
                 <h2>{{ $answer['title'] }}</h2>
                 @foreach(explode("\n\n", $answer['body']) as $paragraph)<p>{{ $paragraph }}</p>@endforeach
-                <a href="{{ route('help.article', session('assistant_answer')) }}">Forráscikk megnyitása</a>
+                <a data-help-article aria-haspopup="dialog" href="{{ route('help.article', session('assistant_answer')) }}">Forráscikk megnyitása</a>
             @else<p>Az SBOard dokumentált működéséről tudok válaszolni. Kérdezz egy konkrét funkcióról vagy keresd meg a súgóban.</p>@endif
         </div>
     @endif

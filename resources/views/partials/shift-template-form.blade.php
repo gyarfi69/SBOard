@@ -21,6 +21,7 @@
         <label>Minimum szakdolgozó <input type="number" name="nurse_minimum" min="0" max="100" required value="{{ $value('nurse_minimum', $template->nurse_minimum ?? 1) }}"></label>
     </div>
     @include('partials.competency-minimums', ['field' => 'required_skills', 'previous' => $restore ? old('required_skills') : null, 'encoded' => $template->required_skills ?? '[]'])
+    @include('partials.shift-positions-editor', ['positionRows' => $restore ? old('positions', []) : \App\Services\ShiftPositions::read($template->required_positions ?? null)])
     <fieldset class="template-days">
         <legend>Ismétlődés a hét napjain</legend>
         @foreach(\App\Services\ShiftTemplateCalendar::WEEKDAYS as $number => $day)
