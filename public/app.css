@@ -207,6 +207,9 @@ th[aria-sort] .table-sort span, .table-sort:hover { color: var(--accent); }
 .workload-chart-ring small { color: var(--muted); }
 .workload-chart[data-load-active]:not([data-load-active=""]) [data-load-center] strong { font-size: 1.28rem; }
 .workload-chart[data-load-active]:not([data-load-active=""]) [data-load-center] small { font-size: .68rem; line-height: 1.15; overflow-wrap: anywhere; }
+.workload-chart[data-load-active]:not([data-load-active=""]) [data-load-center] [data-load-center-ratio] {
+    color: var(--text); font-size: .8rem; font-weight: 700; font-variant-numeric: tabular-nums;
+}
 .workload-chart-legend { display: grid; gap: .4rem; padding: 0; margin: 0 0 .4rem; list-style: none; }
 .workload-chart-option { display: grid; grid-template-columns: .75rem 1fr auto; align-items: center; gap: .55rem; padding: .2rem .4rem; border-radius: .3rem; }
 a.workload-chart-option { color: inherit; text-decoration: none; }

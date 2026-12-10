@@ -6,12 +6,12 @@
     <title>@yield('title') · SBOard</title>
     <link rel="icon" type="image/svg+xml" href="{{ asset('brand/sboard-favicon.svg') }}">
     <link rel="stylesheet" href="{{ asset('fonts/fonts.css') }}">
-    <link rel="stylesheet" href="{{ asset('app.css') }}?v=load-chart-center">
+    <link rel="stylesheet" href="{{ asset('app.css') }}?v=load-chart-ratio-emphasis">
     <script defer src="{{ asset('navigation.js') }}"></script>
     <script defer src="{{ asset('planner.js') }}?v=calendar-period"></script>
     @auth<script defer src="{{ asset('help-dialog.js') }}"></script>@endauth
     @if(request()->routeIs('people', 'departments.admin', 'leadership') || (request()->routeIs('roster') && request()->query('section') === 'hours'))
-        <script defer src="{{ asset('staff-search.js') }}?v=load-chart-center"></script>
+        <script defer src="{{ asset('staff-search.js') }}?v=load-chart-count-and-ratio"></script>
     @endif
 </head>
 <body>

@@ -20,10 +20,12 @@
             .' L'.$point($to, 33).' A33 33 0 '.$large.' 0 '.$point($from, 33).' Z';
     };
     $descriptions = [];
+    $ratios = [];
     foreach ($segments as $key => $title) {
         $count = $loadGroups->get($key, 0);
         $ratio = $rated ? 100 * $count / $rated : 0;
-        $descriptions[$key] = $title.' · '.$count.' fő · '.number_format($ratio, 1, ',', ' ').'%';
+        $ratios[$key] = number_format($ratio, 1, ',', ' ').'%';
+        $descriptions[$key] = $title.' · '.$count.' fő · '.$ratios[$key];
     }
     $chartBaseQuery = array_diff_key($workload->getOptions()['query'], ['load_group' => true]);
     $groupUrl = fn ($key) => $workload->path().'?'.http_build_query(
@@ -51,7 +53,8 @@
             </svg>
             <span data-load-center>
                 <strong>{{ $loadGroup ? $loadGroups->get($loadGroup, 0).' fő' : $rated }}</strong>
-                <small>{{ $loadGroup ? $segments[$loadGroup] : 'munkatárs' }}</small>
+                <small data-load-center-label @if($loadGroup) hidden @endif>munkatárs</small>
+                <small data-load-center-ratio @unless($loadGroup) hidden @endunless>{{ $ratios[$loadGroup] ?? '' }}</small>
             </span>
             <div class="workload-chart-tooltip" data-load-tooltip hidden></div>
         </div>

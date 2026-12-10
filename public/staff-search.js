@@ -52,7 +52,14 @@ for (const directory of document.querySelectorAll('[data-staff-directory]')) {
                 if (center) {
                     const incomingCenter = incomingChart.querySelector('[data-load-center]');
                     center.querySelector('strong').textContent = incomingCenter.querySelector('strong').textContent;
-                    center.querySelector('small').textContent = incomingCenter.querySelector('small').textContent;
+                    const label = center.querySelector('[data-load-center-label]');
+                    const incomingLabel = incomingCenter.querySelector('[data-load-center-label]');
+                    label.textContent = incomingLabel.textContent;
+                    label.hidden = incomingLabel.hidden;
+                    const ratio = center.querySelector('[data-load-center-ratio]');
+                    const incomingRatio = incomingCenter.querySelector('[data-load-center-ratio]');
+                    ratio.textContent = incomingRatio.textContent;
+                    ratio.hidden = incomingRatio.hidden;
                 }
                 chart.querySelectorAll('[data-load-slice]').forEach((slice) => {
                     slice.toggleAttribute('data-load-selected', slice.dataset.loadSlice === chart.dataset.loadActive);
